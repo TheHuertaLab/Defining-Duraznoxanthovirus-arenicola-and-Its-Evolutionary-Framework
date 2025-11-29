@@ -1,0 +1,195 @@
+---
+title: "Upset plots with Ralstonai PhyII genomes"
+author: "Prasanna Joglekar"
+date: "2025-01-29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r load libraries}
+library(tidyverse)
+library(ComplexUpset)
+library(grid)
+library(ggtext)
+```
+
+#Modifying the data table using Katie code 
+
+```{r fucntions to load data}
+# Change the path variables in 1) data_path 2) labels_path to your local paths and 3)save_plot function to the path where the files are located
+# Function to load and preprocess data
+load_data <- function(data_path = "/Users/pjoglekar/work/AOV_paper/merged/presence_absence.tab",
+                      labels_path = "/Users/pjoglekar/work/AOV_paper/UpdatedNonXapPhage_GenomeList2a.csv") {
+    kd <- read.table(data_path, header = TRUE, check.names = FALSE, sep = "\t")
+    kd <- kd[, -1]
+    head(kd)
+    str(kd)
+    print(colnames(kd))
+
+    # Load and apply new labels
+    new_labels <- read.csv(labels_path, header = TRUE)
+    colnames(kd) <- sapply(colnames(kd), function(x) {
+        if (x %in% new_labels$OldLabel) {
+            new_labels$NewLabel[new_labels$OldLabel == x]
+        } else {
+            x
+        }
+    })
+    print(colnames(kd))
+    return(kd)
+}
+
+# Function to create UpSet plot
+create_upset_plot <- function(data, set_order, min_size = 50, height_ratio = 0.98,
+                              set_sizes = FALSE, warn_dropping = TRUE,
+                              point_size = 2, segment_linetype = "dotted",
+                              axis_text_size = 12, axis_title_size = 14,
+                              intersection_axis_text_size = 18, intersection_axis_title_size = 14) {
+    up <- ComplexUpset::upset(
+        data,
+        intersect = set_order,
+        sort_sets = FALSE,
+        min_size = min_size,
+        height_ratio = height_ratio,
+        set_sizes = set_sizes,
+        warn_when_dropping_groups = warn_dropping,
+        base_annotations = list(
+            "Intersection size" = intersection_size(
+                text = list(vjust = 0.5, hjust = -0.2, angle = 90, size = 6, fontface = "bold")
+            ) +
+                theme(
+                    axis.text = element_text(size = intersection_axis_text_size, face = "bold", colour = "black"),
+                    axis.title = element_text(size = intersection_axis_title_size, face = "bold", colour = "black"),
+                    panel.grid = element_blank()
+                )
+        ),
+        matrix = intersection_matrix(
+            geom = geom_point(size = point_size),
+            segment = geom_segment(linetype = segment_linetype)
+        )
+    )
+
+    # Ensure axis font sizes are applied to the main matrix axes too
+    up <- up +
+        theme(
+            # axis.text.x = element_text(size = axis_text_size, face = "bold", colour = "black"),
+            # axis.title.x = element_text(size = axis_title_size, face = "bold", colour = "black"),
+            axis.text.y = element_text(size = axis_text_size, face = "bold", colour = "black"),
+            axis.title.y = element_text(size = axis_title_size, face = "bold", colour = "black")
+        )
+
+    return(up)
+}
+
+# Function to create subspecies UpSet plot with custom annotations
+create_subspecies_upset_plot <- function(data, set_order, min_size = 10,
+                                         height_ratio = 0.98, set_sizes = FALSE,
+                                         warn_dropping = TRUE, keep_empty = FALSE,
+                                         wrap = TRUE, axis_text_size = 12, axis_title_size = 14,
+                                         intersection_axis_text_size = 16, intersection_axis_title_size = 18) {
+    up <- ComplexUpset::upset(
+        data,
+        intersect = set_order,
+        sort_sets = FALSE,
+        min_size = min_size,
+        set_sizes = set_sizes,
+        height_ratio = height_ratio,
+        warn_when_dropping_groups = warn_dropping,
+        keep_empty_groups = keep_empty,
+        wrap = wrap,
+        base_annotations = list(
+            "Intersection size" = intersection_size(
+                text = list(vjust = 0.5, hjust = -0.2, angle = 90, size = 4, fontface = "bold")
+            ) +
+                theme(
+                    axis.text.y = element_text(size = intersection_axis_text_size, face = "bold", color = "black"),
+                    axis.title.y = element_text(size = intersection_axis_title_size, face = "bold", color = "black"),
+                    panel.grid = element_blank(),
+                    axis.text.x = element_text(size = intersection_axis_text_size, face = "bold", color = "black"),
+                    axis.text.x = element_text(size = intersection_axis_text_size, face = "bold", color = "black")
+                )
+        ),
+        matrix = intersection_matrix(
+            geom = geom_point(shape = "circle", size = 3),
+            segment = geom_segment(linetype = "dotted")
+        )
+    )
+
+    # Add/override theme settings to control axis font sizes across the plot
+    up <- up +
+        theme(
+            # axis.text.x = element_text(size = axis_text_size, face = "bold", colour = "black"),
+            # axis.title.x = element_text(size = axis_title_size, face = "bold", colour = "black"),
+            axis.text.y = element_text(size = axis_text_size, face = "bold", colour = "black"),
+            axis.title.y = element_text(size = axis_title_size, face = "bold", colour = "black")
+        )
+    return(up)
+}
+
+# Function to save plot
+save_plot <- function(plot, filename, width = 12, height = 8, units = "in", dpi = 300) {
+    ggsave(
+        filename = file.path("/Users/pjoglekar/work/AOV_paper", filename), plot = plot,
+        width = width, height = height, units = units, dpi = dpi
+    )
+}
+```
+
+```{r load data}
+kd <- load_data()
+```
+
+```{r PhyII all}
+set_order1 <- rev(c(
+    "XapPhi13", "XapPhi14", "XapPhi8", "XapPhi2", "XapPhi15",
+    "XapPhi11", "XapPhi1", "XapPhi7", "XapPhi12", "XapPhi10",
+    "XapPhi9", "XapPhi4", "Xapphi3", "XapPhi6", "XapPhi5"
+))
+
+# Check for mismatches
+mismatches <- setdiff(set_order1, colnames(kd))
+if (length(mismatches) > 0) {
+    print("Mismatched names in set_order (not found in kd):")
+    print(mismatches)
+}
+extra_cols <- setdiff(colnames(kd), set_order1)
+if (length(extra_cols) > 0) {
+    print("Extra names in kd (not in set_order):")
+    print(extra_cols)
+}
+
+up1 <- create_upset_plot(kd, set_order1, min_size = 1)
+
+print(up1)
+
+save_plot(up1, "new_pan_tree.svg")
+save_plot(up1, "new_pan_tree.tif")
+```
+
+```{r PhyII subspecies solanacearum}
+kd_sola <- kd %>%
+    select(c(
+        "K71", "NCSU RSMR-FLO1", "RS5", "UW700", "UW853 UCD541",
+        "NCSU RS45488", "NCSU RS32", "P822", "NCSU AHR121", "K60",
+        "NCSU AHR102"
+    )) %>%
+    filter(rowSums(.) != 11) %>%
+    filter(rowSums(.) != 0)
+
+setorder_sola <- rev(c(
+    "K71", "NCSU RSMR-FLO1", "RS5", "UW700", "UW853 UCD541",
+    "NCSU RS45488", "NCSU RS32", "P822", "NCSU AHR121", "K60",
+    "NCSU AHR102"
+))
+
+
+PhyII_sola <- create_subspecies_upset_plot(kd_sola, setorder_sola)
+
+print(PhyII_sola)
+
+save_plot(PhyII_sola, "phyII_solanacearum.svg")
+```

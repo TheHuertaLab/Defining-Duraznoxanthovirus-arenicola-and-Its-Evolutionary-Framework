@@ -1,0 +1,428 @@
+---
+title: "Likelihood Ratio Test (LRT) Analysis for Selection Detection"
+subtitle: "M7 vs M8 Model Comparison using PAML codeml Output"
+author: "Prasanna Joglekar"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    theme: cosmo
+    highlight: tango
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(purrr)
+library(stringr)
+```
+
+## Overview
+
+This document provides functions to extract log-likelihood (lnL) values from PAML codeml output files and perform the Likelihood Ratio Test (LRT):
+
+- **M7 Model**: Null hypothesis - no positive selection (ω ≤ 1)
+- **M8 Model**: Alternative hypothesis - allows positive selection (ω > 1)
+
+**LRT Statistic**: 2×(lnL_M8 − lnL_M7) ~ χ² with 2 degrees of freedom
+- **p-value cutoff**: 0.05 (critical value ≈ 5.99 for χ²(2))
+
+---
+
+## Function: Extract lnL from codeml Output
+
+```{r extract_lnl_function}
+#' Extract log-likelihood from codeml output file
+#'
+#' @param filepath Path to codeml output file
+#' @param model Either "M7" or "M8" (optional, for verification)
+#'
+#' @return A tibble with columns: file, lnL, model, status
+#'
+#' @details
+#' Searches for "lnL" line in codeml output.
+#' Example line: "lnL(ntime: 31  np: 34):  -1147.394225      +0.000000"
+#'
+#' @examples
+#' extract_lnL("select_out1/OG0000000/codeml_M7.out")
+#'
+extract_lnL <- function(filepath, model = NULL) {
+    tryCatch(
+        {
+            # Read the file
+            content <- readLines(filepath, warn = FALSE)
+
+            # Find the final lnL line (usually near end)
+            # Pattern: "lnL(ntime: ... np: ...):"
+            lnL_lines <- content[str_detect(content, "^lnL\\(ntime:")]
+
+            if (length(lnL_lines) == 0) {
+                return(tibble(
+                    file = basename(filepath),
+                    lnL = NA_real_,
+                    model = model %||% NA_character_,
+                    status = "lnL not found"
+                ))
+            }
+
+            # Extract the last lnL line (most recent/final value)
+            final_lnL_line <- tail(lnL_lines, 1)
+
+            # Extract the number after the colon
+            # Pattern: "):\s*<number>"
+            # Option 1: Extract just the number
+            lnL_value <- as.numeric(str_extract(final_lnL_line, "-?\\d+\\.\\d+"))
+
+            # Option 2: Use str_match with capturing group
+            # lnL_value <- as.numeric(str_match(final_lnL_line, ":\\s*([+-]?\\d+\\.\\d+)")[, 2])
+
+            if (is.na(lnL_value)) {
+                return(tibble(
+                    file = basename(filepath),
+                    lnL = NA_real_,
+                    model = model %||% NA_character_,
+                    status = "lnL value extraction failed"
+                ))
+            }
+
+            tibble(
+                file = basename(filepath),
+                lnL = lnL_value,
+                model = model %||% NA_character_,
+                status = "success"
+            )
+        },
+        error = function(e) {
+            tibble(
+                file = basename(filepath),
+                lnL = NA_real_,
+                model = model %||% NA_character_,
+                status = paste("error:", e$message)
+            )
+        }
+    )
+}
+
+# Vectorized version
+extract_lnL_all <- function(filepaths, model = NULL) {
+    map_df(filepaths, ~ extract_lnL(.x, model = model))
+}
+```
+
+---
+
+## Function: Calculate LRT Statistic
+
+```{r lrt_function}
+#' Calculate Likelihood Ratio Test statistic
+#'
+#' @param lnL_M8 Log-likelihood from M8 model
+#' @param lnL_M7 Log-likelihood from M7 model
+#'
+#' @return A list with:
+#'   - lrt_stat: LRT statistic value
+#'   - p_value: Chi-squared p-value (df=2)
+#'   - significant: Boolean (TRUE if p < 0.05)
+#'
+#' @details
+#' LRT = 2 × (lnL_M8 - lnL_M7) ~ χ²(df=2)
+#' Critical value at α=0.05 is 5.99
+#'
+calculate_LRT <- function(lnL_M8, lnL_M7) {
+    if (is.na(lnL_M8) || is.na(lnL_M7)) {
+        return(list(
+            lrt_stat = NA_real_,
+            p_value = NA_real_,
+            significant = NA,
+            error = "Missing lnL values"
+        ))
+    }
+
+    # LRT statistic
+    lrt_stat <- 2 * (lnL_M8 - lnL_M7)
+
+    # Chi-squared test with 2 degrees of freedom
+    p_value <- pchisq(lrt_stat, df = 2, lower.tail = FALSE)
+
+    # Significant at α = 0.05?
+    significant <- p_value < 0.05
+
+    list(
+        lrt_stat = lrt_stat,
+        p_value = p_value,
+        significant = significant
+    )
+}
+
+# Vectorized version
+calculate_LRT_all <- function(lnL_M8, lnL_M7) {
+    map2_df(lnL_M8, lnL_M7, function(m8, m7) {
+        result <- calculate_LRT(m8, m7)
+        tibble(
+            lrt_stat = result$lrt_stat,
+            p_value = result$p_value,
+            significant = result$significant
+        )
+    })
+}
+
+#' Apply FDR correction to p-values
+#'
+#' @param p_values Vector of p-values
+#' @param alpha Significance level (default: 0.05)
+#'
+#' @return A list with:
+#'   - p_adjusted: FDR-adjusted p-values (Benjamini-Hochberg)
+#'   - significant: Boolean vector (TRUE if p_adjusted < alpha)
+#'
+#' @details
+#' Uses the Benjamini-Hochberg method to control False Discovery Rate
+#' More lenient than Bonferroni but still controls Type I error
+#'
+apply_FDR_correction <- function(p_values, alpha = 0.05) {
+    # Calculate FDR-adjusted p-values using Benjamini-Hochberg method
+    p_adjusted <- p.adjust(p_values, method = "BH")
+
+    # Determine significance based on adjusted p-values
+    significant <- p_adjusted < alpha
+
+    list(
+        p_adjusted = p_adjusted,
+        significant = significant
+    )
+}
+```
+
+---
+
+## Function: Process Orthogroup Pairs
+
+```{r process_orthogroups_function}
+#' Process M7 and M8 codeml outputs for orthogroups
+#'
+#' @param output_dir Directory containing OG subdirectories
+#' @param pattern Pattern to match OG directories (default: "OG[0-9]+")
+#'
+#' @return A tibble with columns:
+#'   - og_id: Orthogroup ID
+#'   - lnL_M7: M7 log-likelihood
+#'   - lnL_M8: M8 log-likelihood
+#'   - lrt_stat: LRT statistic
+#'   - p_value: LRT p-value
+#'   - significant: Whether significant at α=0.05
+#'   - m7_status: Status of M7 file parsing
+#'   - m8_status: Status of M8 file parsing
+#'
+process_orthogroups <- function(output_dir, pattern = "OG\\d+") {
+    # Find all OG directories
+    og_dirs <- list.dirs(output_dir, recursive = FALSE)
+    og_dirs <- og_dirs[str_detect(basename(og_dirs), pattern)]
+
+    if (length(og_dirs) == 0) {
+        warning("No matching OG directories found")
+        return(tibble())
+    }
+
+    results <- map_df(og_dirs, function(og_dir) {
+        og_id <- basename(og_dir)
+
+        m7_file <- file.path(og_dir, "codeml_M7.out")
+        m8_file <- file.path(og_dir, "codeml_M8.out")
+
+        # Extract lnL values
+        m7_result <- extract_lnL(m7_file, model = "M7")
+        m8_result <- extract_lnL(m8_file, model = "M8")
+
+        # Calculate LRT
+        lrt_result <- calculate_LRT(m8_result$lnL[1], m7_result$lnL[1])
+
+        # Combine results
+        tibble(
+            og_id = og_id,
+            lnL_M7 = m7_result$lnL[1],
+            lnL_M8 = m8_result$lnL[1],
+            lrt_stat = lrt_result$lrt_stat,
+            p_value = lrt_result$p_value,
+            significant = lrt_result$significant,
+            m7_status = m7_result$status[1],
+            m8_status = m8_result$status[1]
+        )
+    }) %>%
+        arrange(og_id)
+
+    results
+}
+```
+
+---
+
+## Usage: Process Your Data
+
+```{r usage_example, eval=FALSE}
+# Set working directory
+setwd("/Users/pjoglekar/work/AOV_paper/mexico_phages/")
+
+# Process all orthogroups
+lrt_results <- process_orthogroups("script_selection/results")
+
+# Display results
+head(lrt_results)
+
+# Summary statistics
+cat("Total orthogroups analyzed:", nrow(lrt_results), "\n")
+cat(
+    "Orthogroups with significant positive selection:",
+    sum(lrt_results$significant, na.rm = TRUE), "\n"
+)
+cat(
+    "Percentage:",
+    round(100 * sum(lrt_results$significant, na.rm = TRUE) / nrow(lrt_results), 1),
+    "%\n"
+)
+```
+
+---
+
+## Execution: Run Analysis
+
+```{r run_analysis, eval=TRUE}
+# Set working directory
+setwd("/Users/pjoglekar/work/AOV_paper/mexico_phages")
+
+# Process all orthogroups
+lrt_results <- process_orthogroups("script_selection/results")
+
+# Apply FDR correction (Benjamini-Hochberg method)
+fdr_correction <- apply_FDR_correction(lrt_results$p_value, alpha = 0.05)
+
+# Add FDR-corrected p-values and significance to results
+lrt_results <- lrt_results %>%
+    mutate(
+        p_adjusted = fdr_correction$p_adjusted,
+        significant = fdr_correction$significant
+    )
+
+# Display first 10 results
+print(lrt_results %>% head(10))
+
+cat("\n===== SUMMARY (WITH FDR CORRECTION) =====\n")
+cat("Total orthogroups analyzed:", nrow(lrt_results), "\n")
+cat("Successfully parsed M7:", sum(lrt_results$m7_status == "success"), "\n")
+cat("Successfully parsed M8:", sum(lrt_results$m8_status == "success"), "\n")
+cat(
+    "Orthogroups with significant positive selection (FDR-adjusted, α=0.05):",
+    sum(lrt_results$significant, na.rm = TRUE), "\n"
+)
+cat(
+    "Percentage with positive selection:",
+    round(100 * sum(lrt_results$significant, na.rm = TRUE) /
+        sum(!is.na(lrt_results$significant)), 1),
+    "%\n"
+)
+```
+
+---
+
+## Results Summary
+
+```{r summary_statistics}
+# Count by significance (FDR-adjusted)
+sig_counts <- lrt_results %>%
+    filter(!is.na(significant)) %>%
+    count(significant) %>%
+    mutate(percentage = round(100 * n / sum(n), 1))
+
+print(sig_counts)
+
+# Summary statistics for LRT
+cat("\nLRT Statistic Summary:\n")
+print(summary(lrt_results$lrt_stat))
+
+cat("\nP-value Summary (unadjusted):\n")
+print(summary(lrt_results$p_value))
+
+cat("\nP-value Summary (FDR-adjusted):\n")
+print(summary(lrt_results$p_adjusted))
+
+# Show comparison
+cat("\n===== FDR CORRECTION COMPARISON =====\n")
+sig_unadjusted <- sum(lrt_results$p_value < 0.05, na.rm = TRUE)
+sig_adjusted <- sum(lrt_results$significant, na.rm = TRUE)
+cat("Significant at α=0.05 (unadjusted p-values):", sig_unadjusted, "\n")
+cat("Significant at α=0.05 (FDR-adjusted p-values):", sig_adjusted, "\n")
+cat("Orthogroups with reduced significance after FDR correction:", sig_unadjusted - sig_adjusted, "\n")
+```
+
+---
+
+## Visualization: LRT Distribution
+
+```{r plot_lrt_distribution, fig.width=10, fig.height=6}
+lrt_results %>%
+    filter(!is.na(lrt_stat)) %>%
+    ggplot(aes(x = lrt_stat, fill = significant)) +
+    geom_histogram(binwidth = 1, alpha = 0.7) +
+    geom_vline(xintercept = 5.99, linetype = "dashed", color = "red", size = 1) +
+    labs(
+        title = "Distribution of LRT Statistics (M8 vs M7)",
+        subtitle = "Red line indicates critical value at α = 0.05 (χ²(2) = 5.99)\nColors based on FDR-adjusted p-values",
+        x = "LRT Statistic",
+        y = "Count",
+        fill = "Significant\n(FDR-adjusted\np < 0.05)"
+    ) +
+    theme_minimal() +
+    theme(legend.position = "right")
+
+ggsave("lrt_statistic_distribution.png", width = 10, height = 6)
+```
+
+---
+
+## Detailed Results Table
+
+```{r results_table}
+# Show all results sorted by LRT statistic
+lrt_results %>%
+    filter(!is.na(lrt_stat)) %>%
+    arrange(desc(lrt_stat)) %>%
+    mutate(
+        lnL_M7 = round(lnL_M7, 2),
+        lnL_M8 = round(lnL_M8, 2),
+        lrt_stat = round(lrt_stat, 2),
+        p_value = formatC(p_value, format = "e", digits = 2),
+        p_adjusted = formatC(p_adjusted, format = "e", digits = 2)
+    ) %>%
+    select(og_id, lnL_M7, lnL_M8, lrt_stat, p_value, p_adjusted, significant) %>%
+    knitr::kable(
+        caption = "Complete LRT Analysis Results (FDR-corrected, sorted by LRT statistic, descending)"
+    )
+```
+
+---
+
+## Export Results
+
+```{r export_results}
+# Export to CSV
+write_csv(lrt_results, "lrt_results.csv")
+
+# Export only significant orthogroups
+lrt_results %>%
+    filter(significant == TRUE) %>%
+    write_csv("lrt_results_significant.csv")
+
+cat("Results exported to:\n")
+cat("  - lrt_results.csv (all orthogroups)\n")
+cat("  - lrt_results_significant.csv (significant orthogroups only)\n")
+cat("\nNOTE: For positively selected sites analysis, run:\n")
+cat("  Rscript analyze_pss.R\n")
+```
+
+---
+
+## Session Info
+
+```{r session_info}
+sessionInfo()
+```
